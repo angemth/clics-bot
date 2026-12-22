@@ -1,20 +1,14 @@
 {
   "name": "clics-bot",
-  "version": "1.0.0",
-  "description": "Bot Discord : clics GetMySocial de toute l'équipe dans un salon",
-  "main": "index.js",
+  "version": "2.0.0",
+  "description": "Bot Discord : visites GetMySocial de toute l'équipe dans un salon",
   "scripts": {
     "start": "node webhook.js",
-    "now": "node webhook.js --now",
-    "bot": "node index.js",
-    "tools": "node tools.js"
+    "now": "node webhook.js --now"
   },
   "dependencies": {
-    "@modelcontextprotocol/sdk": "^1.12.0",
-    "discord.js": "^14.16.0",
+    "@modelcontextprotocol/sdk": "^1.12.1",
     "dotenv": "^16.4.5"
   },
-  "engines": {
-    "node": ">=18"
-  }
+  "engines": { "node": ">=18" }
 }

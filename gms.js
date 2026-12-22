@@ -1,80 +1,108 @@
-// Connexion à GetMySocial (MCP) : clics par lien (= par personne) de toute la team
+// Récupère les visites de toute la team via le serveur MCP GetMySocial
 const { Client } = require('@modelcontextprotocol/sdk/client/index.js');
 const { StreamableHTTPClientTransport } = require('@modelcontextprotocol/sdk/client/streamableHttp.js');
 
+const GMS_URL = process.env.GMS_URL || 'https://mcp.getmysocial.com/mcp';
+
 async function connect() {
-  const url = process.env.GMS_URL || 'https://mcp.getmysocial.com/mcp';
-  const headers = {};
-  if (process.env.GMS_TOKEN) {
-    headers.Authorization = `Bearer ${process.env.GMS_TOKEN}`;
-    headers['x-api-key'] = process.env.GMS_TOKEN;
-  }
-  const transport = new StreamableHTTPClientTransport(new URL(url), { requestInit: { headers } });
-  const client = new Client({ name: 'clics-bot', version: '1.0.0' });
+  const token = process.env.GMS_TOKEN;
+  if (!token) throw new Error('GMS_TOKEN manquant dans .env');
+
+  const client = new Client({ name: 'clics-bot', version: '2.0.0' });
+  const transport = new StreamableHTTPClientTransport(new URL(GMS_URL), {
+    requestInit: { headers: { Authorization: `Bearer ${token}` } }
+  });
   await client.connect(transport);
   return client;
 }
 
-async function listTools() {
-  const client = await connect();
-  try {
-    return (await client.listTools()).tools;
-  } finally {
-    await client.close().catch(() => {});
-  }
-}
-
-function parseResult(result) {
-  if (result.isError) throw new Error('GetMySocial : ' + JSON.stringify(result.content).slice(0, 300));
-  const text = (result.content || []).filter((c) => c.type === 'text').map((c) => c.text).join('\n');
-  const start = text.indexOf('{');
-  if (start < 0) throw new Error('Réponse inattendue de GetMySocial : ' + text.slice(0, 200));
-  // Prend le premier objet JSON complet (une ligne NOTICE peut suivre)
-  let depth = 0, inStr = false, esc = false;
-  for (let i = start; i < text.length; i++) {
-    const c = text[i];
-    if (inStr) {
-      if (esc) esc = false;
-      else if (c === '\\') esc = true;
-      else if (c === '"') inStr = false;
-    } else if (c === '"') inStr = true;
-    else if (c === '{') depth++;
-    else if (c === '}' && --depth === 0) return JSON.parse(text.slice(start, i + 1));
-  }
-  throw new Error('JSON incomplet dans la réponse de GetMySocial');
-}
-
-// timeframe : "today" ou "yesterday" (jour calendaire à Paris)
-async function fetchTeamClicks(timeframe) {
+async function fetchTeamVisits(timeframe = 'yesterday') {
   const teamId = process.env.GMS_TEAM_ID;
   if (!teamId) throw new Error('GMS_TEAM_ID manquant dans .env');
+
   const client = await connect();
+
   try {
-    const rows = [];
-    let cursor;
-    do {
-      const args = { team_id: teamId, timeframe, timezone: 'Europe/Paris', sort: '-pageviews', limit: 100 };
+    // Première page avec limit 100 (max)
+    let allRows = [];
+    let cursor = undefined;
+    let hasMore = true;
+
+    while (hasMore) {
+      const args = {
+        team_id: teamId,
+        timeframe,
+        timezone: 'Europe/Paris',
+        sort: '-pageviews',
+        limit: 100
+      };
       if (cursor) args.cursor = cursor;
-      const data = parseResult(await client.callTool({ name: 'get_link_metrics', arguments: args }));
-      for (const r of data.data || []) rows.push({ name: r.label || r.shortcode, visits: r.pageviews, buttons: r.button_clicks });
-      cursor = data.has_more ? data.next_cursor : null;
-    } while (cursor);
-    return rows;
+
+      const result = await client.callTool({
+        name: 'get_link_metrics',
+        arguments: args
+      });
+
+      // Le résultat MCP est dans result.content[0].text (JSON stringifié)
+      let data;
+      if (result.content && result.content[0]) {
+        const text = result.content[0].text;
+        try {
+          data = JSON.parse(text);
+        } catch {
+          // Si c'est pas du JSON, c'est peut-être déjà un objet
+          data = result.content[0];
+        }
+      } else {
+        data = result;
+      }
+
+      // Extraire les rows
+      const items = data.data || data.items || [];
+      for (const d of items) {
+        allRows.push({
+          name: d.label || d.shortcode || d.name || 'Sans nom',
+          visits: d.pageviews || 0
+        });
+      }
+
+      // Pagination
+      hasMore = data.has_more === true;
+      cursor = data.next_cursor || null;
+      if (!cursor) hasMore = false;
+    }
+
+    return allRows;
   } finally {
-    await client.close().catch(() => {});
+    try { await client.close(); } catch {}
   }
 }
 
-function formatMessage(rows, title) {
-  const sorted = [...rows].sort((a, b) => b.visits - a.visits || b.buttons - a.buttons || a.name.localeCompare(b.name));
-  const w = Math.max(4, ...sorted.map((r) => r.name.length));
-  const line = (n, v, b, i) => `${String(i).padStart(2)}  ${n.padEnd(w)}  ${String(v).padStart(7)}  ${String(b).padStart(9)}`;
-  const head = `${'  '}  ${'Nom'.padEnd(w)}  ${'Visites'.padStart(7)}  ${'Av. clics'.padStart(9)}`;
-  const body = sorted.map((r, i) => line(r.name, r.visits, r.buttons, i + 1));
-  const totV = sorted.reduce((n, r) => n + r.visits, 0);
-  const totB = sorted.reduce((n, r) => n + r.buttons, 0);
-  const total = `    ${'TOTAL'.padEnd(w)}  ${String(totV).padStart(7)}  ${String(totB).padStart(9)}`;
-  return `📊 **${title}**\n\`\`\`\n${head}\n${body.join('\n')}\n${'-'.repeat(head.length)}\n${total}\n\`\`\``;
+function formatMessage(rows, dateLabel) {
+  if (!rows || rows.length === 0) return '⚠️ Aucune donnée trouvée.';
+
+  // Trier par visites décroissantes
+  rows.sort((a, b) => b.visits - a.visits);
+
+  // Liens actifs (> 0 visites)
+  const active = rows.filter(r => r.visits > 0);
+  const total = rows.reduce((s, r) => s + r.visits, 0);
+
+  const medals = ['🥇', '🥈', '🥉'];
+  const lines = [];
+
+  for (let i = 0; i < active.length; i++) {
+    const r = active[i];
+    const prefix = i < 3 ? medals[i] : `\`${i + 1}.\``;
+    const v = r.visits.toLocaleString('fr-FR');
+    lines.push(`${prefix}  **${r.name}** — ${v} visites`);
+  }
+
+  const header = `🏆  **Visites du ${dateLabel}**`;
+  const totalStr = total.toLocaleString('fr-FR');
+  const footer = `\n📊  **Total : ${totalStr} visites**  ·  ${rows.length} liens`;
+
+  return `${header}\n\n${lines.join('\n')}\n${footer}`.slice(0, 1990);
 }
 
-module.exports = { listTools, fetchTeamClicks, formatMessage };
+module.exports = { fetchTeamVisits, formatMessage };
