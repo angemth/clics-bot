@@ -1,0 +1,15 @@
+{
+  "name": "clics-bot",
+  "version": "2.0.0",
+  "description": "Bot Discord : visites GetMySocial de toute l'équipe dans un salon",
+  "scripts": {
+    "start": "node webhook.js",
+    "now": "node webhook.js --now",
+    "weekly": "node webhook.js --weekly"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.12.1",
+    "dotenv": "^16.4.5"
+  },
+  "engines": { "node": ">=18" }
+}
